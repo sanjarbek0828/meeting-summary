@@ -6,7 +6,7 @@ const jsonResponse = (body: unknown, status = 200) =>
 
 describe("resolveProvider", () => {
   it("picks the first available key", () => {
-    expect(resolveProvider({ DEEPSEEK_API_KEY: "d" })).toMatchObject({ provider: "deepseek", model: "deepseek-chat" });
+    expect(resolveProvider({ DEEPSEEK_API_KEY: "d" })).toMatchObject({ provider: "deepseek", model: "deepseek-v4-pro" });
     expect(resolveProvider({ ANTHROPIC_API_KEY: "a", OPENAI_API_KEY: "o" }).provider).toBe("anthropic");
   });
 
