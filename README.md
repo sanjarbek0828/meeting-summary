@@ -39,7 +39,7 @@ npm run build    # продакшен-сборка
 | `DEEPSEEK_API_KEY` | один из ключей | Ключ DeepSeek |
 | `GEMINI_API_KEY` | один из ключей | Ключ Gemini API (Google AI Studio) |
 | `LLM_PROVIDER` | нет | `anthropic`, `openai`, `deepseek`, `gemini` или `mock`. Если не задан — берётся первый найденный ключ в порядке Anthropic → OpenAI → DeepSeek → Gemini |
-| `LLM_MODEL` | нет | Имя модели. По умолчанию: `claude-sonnet-5-5`, `gpt-6.2-astra`, `deepseek-v4-pro`, `gemini-4-hydrogen` |
+| `LLM_MODEL` | нет | Имя модели. По умолчанию: `claude-sonnet-5-5`, `gpt-6.2-astra`, `deepseek-v4-pro`, `gemini-3.8-flash` |
 
 `LLM_PROVIDER=mock` — заглушка без обращения к модели, только для работы над интерфейсом без ключа. В этом режиме текст с `[ошибка]` показывает экран ошибки, а с `[без задач]` — ответ без задач.
 

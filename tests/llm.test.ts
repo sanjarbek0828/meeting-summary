@@ -63,7 +63,7 @@ describe("summarizeTranscript", () => {
       });
     }) as unknown as typeof fetch;
     const result = await summarizeTranscript("Борис проверит форму", { env: { GEMINI_API_KEY: "g" }, fetchImpl });
-    expect(url).toContain("/models/gemini-4-hydrogen:generateContent");
+    expect(url).toContain("/models/gemini-3.8-flash:generateContent");
     expect(headers["x-goog-api-key"]).toBe("g");
     expect(result.tasks[0].assignee).toBe("Борис");
   });

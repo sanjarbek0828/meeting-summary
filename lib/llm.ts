@@ -35,7 +35,7 @@ const DEFAULT_MODELS: Record<Exclude<Provider, "mock">, string> = {
   anthropic: "claude-sonnet-5-5",
   openai: "gpt-6.2-astra",
   deepseek: "deepseek-v4-pro",
-  gemini: "gemini-4-hydrogen",
+  gemini: "gemini-3.8-flash",
 };
 
 const KEY_NAMES: Record<Exclude<Provider, "mock">, string> = {
