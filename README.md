@@ -38,7 +38,7 @@ npm run build    # продакшен-сборка
 | `OPENAI_API_KEY` | одна из трёх | Ключ OpenAI |
 | `DEEPSEEK_API_KEY` | одна из трёх | Ключ DeepSeek |
 | `LLM_PROVIDER` | нет | `anthropic`, `openai`, `deepseek` или `mock`. Если не задан — берётся первый найденный ключ в порядке Anthropic → OpenAI → DeepSeek |
-| `LLM_MODEL` | нет | Имя модели. По умолчанию: `claude-sonnet-5-5`, `gpt-5`, `deepseek-chat` |
+| `LLM_MODEL` | нет | Имя модели. По умолчанию: `claude-sonnet-5-5`, `gpt-6.2-astra`, `deepseek-chat` |
 
 `LLM_PROVIDER=mock` — заглушка без обращения к модели, только для работы над интерфейсом без ключа. В этом режиме текст с `[ошибка]` показывает экран ошибки, а с `[без задач]` — ответ без задач.
 
