@@ -1,0 +1,244 @@
+import {
+  BadModelResponseError,
+  parseModelOutput,
+  type MeetingSummary,
+} from "./schema";
+import {
+  JSON_MODE_INSTRUCTIONS,
+  SUMMARY_JSON_SCHEMA,
+  SUMMARY_TOOL_NAME,
+  SYSTEM_PROMPT,
+  buildUserMessage,
+} from "./prompt";
+
+export type Provider = "anthropic" | "openai" | "deepseek" | "mock";
+
+export type LlmErrorCode =
+  | "not_configured"
+  | "provider_error"
+  | "bad_response"
+  | "timeout";
+
+export class LlmError extends Error {
+  constructor(
+    public readonly code: LlmErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "LlmError";
+  }
+}
+
+type Env = Record<string, string | undefined>;
+
+const DEFAULT_MODELS: Record<Exclude<Provider, "mock">, string> = {
+  anthropic: "claude-sonnet-5-5",
+  openai: "gpt-5",
+  deepseek: "deepseek-chat",
+};
+
+const KEY_NAMES: Record<Exclude<Provider, "mock">, string> = {
+  anthropic: "ANTHROPIC_API_KEY",
+  openai: "OPENAI_API_KEY",
+  deepseek: "DEEPSEEK_API_KEY",
+};
+
+export interface ProviderConfig {
+  provider: Provider;
+  model: string;
+  apiKey: string;
+}
+
+/**
+ * Uses LLM_PROVIDER when set; otherwise the first provider that has a key,
+ * in the order Anthropic → OpenAI → DeepSeek.
+ */
+export function resolveProvider(env: Env = process.env): ProviderConfig {
+  const requested = env.LLM_PROVIDER?.trim().toLowerCase() as Provider | undefined;
+
+  if (requested === "mock") {
+    return { provider: "mock", model: "mock", apiKey: "" };
+  }
+
+  const candidates = requested
+    ? [requested]
+    : (Object.keys(KEY_NAMES) as Exclude<Provider, "mock">[]);
+
+  for (const provider of candidates) {
+    if (!(provider in KEY_NAMES)) {
+      throw new LlmError(
+        "not_configured",
+        `Unknown LLM_PROVIDER "${requested}". Use anthropic, openai, deepseek or mock.`,
+      );
+    }
+    const key = env[KEY_NAMES[provider as Exclude<Provider, "mock">]]?.trim();
+    if (key) {
+      return {
+        provider,
+        model: env.LLM_MODEL?.trim() || DEFAULT_MODELS[provider as Exclude<Provider, "mock">],
+        apiKey: key,
+      };
+    }
+  }
+
+  throw new LlmError(
+    "not_configured",
+    requested
+      ? `${KEY_NAMES[requested as Exclude<Provider, "mock">]} is not set`
+      : "No LLM API key is set (ANTHROPIC_API_KEY, OPENAI_API_KEY or DEEPSEEK_API_KEY)",
+  );
+}
+
+interface SummarizeOptions {
+  env?: Env;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
+
+export async function summarizeTranscript(
+  transcript: string,
+  { env = process.env, fetchImpl = fetch, timeoutMs = 45_000 }: SummarizeOptions = {},
+): Promise<MeetingSummary> {
+  const config = resolveProvider(env);
+
+  if (config.provider === "mock") {
+    return mockSummary(transcript);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const raw =
+      config.provider === "anthropic"
+        ? await callAnthropic(transcript, config, fetchImpl, controller.signal)
+        : await callOpenAiCompatible(transcript, config, fetchImpl, controller.signal);
+    return parseModelOutput(raw);
+  } catch (error) {
+    if (error instanceof LlmError) throw error;
+    if (error instanceof BadModelResponseError) {
+      throw new LlmError("bad_response", error.message);
+    }
+    if (controller.signal.aborted) {
+      throw new LlmError("timeout", `No response from ${config.provider} in ${timeoutMs} ms`);
+    }
+    throw new LlmError("provider_error", (error as Error).message);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callAnthropic(
+  transcript: string,
+  { model, apiKey }: ProviderConfig,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const response = await fetchImpl("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    signal,
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: 2048,
+      system: SYSTEM_PROMPT,
+      tools: [
+        {
+          name: SUMMARY_TOOL_NAME,
+          description: "Сохранить резюме встречи и список задач.",
+          input_schema: SUMMARY_JSON_SCHEMA,
+        },
+      ],
+      // Forcing the tool call makes the model return structured data instead of prose.
+      tool_choice: { type: "tool", name: SUMMARY_TOOL_NAME },
+      messages: [{ role: "user", content: buildUserMessage(transcript) }],
+    }),
+  });
+
+  if (!response.ok) {
+    throw new LlmError(
+      "provider_error",
+      `Anthropic responded ${response.status}: ${(await response.text()).slice(0, 300)}`,
+    );
+  }
+
+  const data = (await response.json()) as {
+    content?: Array<{ type: string; name?: string; input?: unknown }>;
+  };
+  const toolUse = data.content?.find(
+    (block) => block.type === "tool_use" && block.name === SUMMARY_TOOL_NAME,
+  );
+  if (!toolUse) {
+    throw new LlmError("bad_response", "Anthropic response has no tool_use block");
+  }
+  return toolUse.input;
+}
+
+async function callOpenAiCompatible(
+  transcript: string,
+  { provider, model, apiKey }: ProviderConfig,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const baseUrl =
+    provider === "deepseek" ? "https://api.deepseek.com" : "https://api.openai.com/v1";
+
+  const response = await fetchImpl(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    signal,
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: `${SYSTEM_PROMPT}\n\n${JSON_MODE_INSTRUCTIONS}` },
+        { role: "user", content: buildUserMessage(transcript) },
+      ],
+    }),
+  });
+
+  if (!response.ok) {
+    throw new LlmError(
+      "provider_error",
+      `${provider} responded ${response.status}: ${(await response.text()).slice(0, 300)}`,
+    );
+  }
+
+  const data = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string | null } }>;
+  };
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new LlmError("bad_response", `${provider} response has no message content`);
+  }
+  return content;
+}
+
+/** Local UI development without an API key. Never used unless LLM_PROVIDER=mock. */
+async function mockSummary(transcript: string): Promise<MeetingSummary> {
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+
+  if (/\[ошибка\]/i.test(transcript)) {
+    throw new LlmError("provider_error", "Mock provider error requested");
+  }
+  if (/\[без задач\]/i.test(transcript)) {
+    return {
+      summary: "Команда обсудила идеи для следующего квартала, но решений не приняла.",
+      tasks: [],
+    };
+  }
+  return {
+    summary: "Команда договорилась выпустить первую версию в пятницу.",
+    tasks: [
+      { title: "Подготовить макет", assignee: "Аня", deadline: null, quote: "Аня подготовит макет" },
+      { title: "Проверить форму", assignee: "Борис", deadline: null, quote: "Борис проверит форму" },
+    ],
+  };
+}
