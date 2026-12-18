@@ -35,7 +35,7 @@ const DEFAULT_MODELS: Record<Exclude<Provider, "mock">, string> = {
   anthropic: "claude-sonnet-5-5",
   openai: "gpt-6.2-astra",
   deepseek: "deepseek-v4-pro",
-  gemini: "gemini-3.8-flash",
+  gemini: "gemini-3.5-flash-lite",
 };
 
 const KEY_NAMES: Record<Exclude<Provider, "mock">, string> = {
@@ -227,6 +227,8 @@ async function callOpenAiCompatible(
   return content;
 }
 
+// Used for the last attempt if the primary model keeps failing.
+const GEMINI_FALLBACK_MODEL = "gemini-3.1-flash-lite";
 const GEMINI_RETRY_STATUSES = new Set([429, 500, 503]);
 const GEMINI_MAX_ATTEMPTS = 3;
 
@@ -237,7 +239,8 @@ async function callGemini(
   signal: AbortSignal,
   retryDelayMs = 1_500,
 ): Promise<unknown> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const urlFor = (name: string) =>
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(name)}:generateContent`;
   const init: RequestInit = {
     method: "POST",
     signal,
@@ -261,14 +264,16 @@ async function callGemini(
   };
 
   // The Gemini API answers 503 "high demand" and 429 in bursts; a short retry usually clears it.
-  let response = await fetchImpl(url, init);
+  // Attempts 1-2 use the configured model, the last one a lighter fallback model.
+  let response = await fetchImpl(urlFor(model), init);
   for (
     let attempt = 1;
     !response.ok && GEMINI_RETRY_STATUSES.has(response.status) && attempt < GEMINI_MAX_ATTEMPTS;
     attempt++
   ) {
     await new Promise((resolve) => setTimeout(resolve, retryDelayMs * attempt));
-    response = await fetchImpl(url, init);
+    const next = attempt === GEMINI_MAX_ATTEMPTS - 1 && model !== GEMINI_FALLBACK_MODEL ? GEMINI_FALLBACK_MODEL : model;
+    response = await fetchImpl(urlFor(next), init);
   }
 
   if (!response.ok) {

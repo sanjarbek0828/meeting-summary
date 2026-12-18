@@ -63,7 +63,7 @@ describe("summarizeTranscript", () => {
       });
     }) as unknown as typeof fetch;
     const result = await summarizeTranscript("Борис проверит форму", { env: { GEMINI_API_KEY: "g" }, fetchImpl });
-    expect(url).toContain("/models/gemini-3.8-flash:generateContent");
+    expect(url).toContain("/models/gemini-3.5-flash-lite:generateContent");
     expect(headers["x-goog-api-key"]).toBe("g");
     expect(result.tasks[0].assignee).toBe("Борис");
   });
@@ -80,13 +80,16 @@ describe("summarizeTranscript", () => {
 
   it("retries Gemini 503 and then succeeds", async () => {
     let calls = 0;
-    const fetchImpl = (async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (u: string) => {
+      urls.push(u);
       calls += 1;
       if (calls < 3) return jsonResponse({ error: { code: 503, status: "UNAVAILABLE" } }, 503);
       return jsonResponse({ candidates: [{ content: { parts: [{ text: '{"summary":"Ок.","tasks":[]}' }] } }] });
     }) as unknown as typeof fetch;
     const result = await summarizeTranscript("Текст", { env: { GEMINI_API_KEY: "g" }, fetchImpl, retryDelayMs: 0 });
     expect(calls).toBe(3);
+    expect(urls[2]).toContain("gemini-3.1-flash-lite");
     expect(result.summary).toBe("Ок.");
   });
 
