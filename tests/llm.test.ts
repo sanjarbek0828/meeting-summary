@@ -52,6 +52,22 @@ describe("summarizeTranscript", () => {
     expect(result).toEqual({ summary: "Задач нет.", tasks: [] });
   });
 
+  it("parses JSON mode from Gemini", async () => {
+    let url = "";
+    let headers: Record<string, string> = {};
+    const fetchImpl = (async (u: string, init: RequestInit) => {
+      url = u;
+      headers = init.headers as Record<string, string>;
+      return jsonResponse({
+        candidates: [{ content: { parts: [{ text: '{"summary":"Решили.","tasks":[{"title":"проверить форму","assignee":"Борис","deadline":null,"quote":"Борис проверит форму"}]}' }] } }],
+      });
+    }) as unknown as typeof fetch;
+    const result = await summarizeTranscript("Борис проверит форму", { env: { GEMINI_API_KEY: "g" }, fetchImpl });
+    expect(url).toContain("/models/gemini-4-hydrogen:generateContent");
+    expect(headers["x-goog-api-key"]).toBe("g");
+    expect(result.tasks[0].assignee).toBe("Борис");
+  });
+
   it("reports provider HTTP errors", async () => {
     const fetchImpl = (async () => jsonResponse({ error: "bad key" }, 401)) as unknown as typeof fetch;
     await expect(

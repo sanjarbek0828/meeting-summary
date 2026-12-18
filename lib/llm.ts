@@ -11,7 +11,7 @@ import {
   buildUserMessage,
 } from "./prompt";
 
-export type Provider = "anthropic" | "openai" | "deepseek" | "mock";
+export type Provider = "anthropic" | "openai" | "deepseek" | "gemini" | "mock";
 
 export type LlmErrorCode =
   | "not_configured"
@@ -35,12 +35,14 @@ const DEFAULT_MODELS: Record<Exclude<Provider, "mock">, string> = {
   anthropic: "claude-sonnet-5-5",
   openai: "gpt-6.2-astra",
   deepseek: "deepseek-v4-pro",
+  gemini: "gemini-4-hydrogen",
 };
 
 const KEY_NAMES: Record<Exclude<Provider, "mock">, string> = {
   anthropic: "ANTHROPIC_API_KEY",
   openai: "OPENAI_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
+  gemini: "GEMINI_API_KEY",
 };
 
 export interface ProviderConfig {
@@ -51,7 +53,7 @@ export interface ProviderConfig {
 
 /**
  * Uses LLM_PROVIDER when set; otherwise the first provider that has a key,
- * in the order Anthropic → OpenAI → DeepSeek.
+ * in the order Anthropic → OpenAI → DeepSeek → Gemini.
  */
 export function resolveProvider(env: Env = process.env): ProviderConfig {
   const requested = env.LLM_PROVIDER?.trim().toLowerCase() as Provider | undefined;
@@ -68,7 +70,7 @@ export function resolveProvider(env: Env = process.env): ProviderConfig {
     if (!(provider in KEY_NAMES)) {
       throw new LlmError(
         "not_configured",
-        `Unknown LLM_PROVIDER "${requested}". Use anthropic, openai, deepseek or mock.`,
+        `Unknown LLM_PROVIDER "${requested}". Use anthropic, openai, deepseek, gemini or mock.`,
       );
     }
     const key = env[KEY_NAMES[provider as Exclude<Provider, "mock">]]?.trim();
@@ -85,7 +87,7 @@ export function resolveProvider(env: Env = process.env): ProviderConfig {
     "not_configured",
     requested
       ? `${KEY_NAMES[requested as Exclude<Provider, "mock">]} is not set`
-      : "No LLM API key is set (ANTHROPIC_API_KEY, OPENAI_API_KEY or DEEPSEEK_API_KEY)",
+      : "No LLM API key is set (ANTHROPIC_API_KEY, OPENAI_API_KEY, DEEPSEEK_API_KEY or GEMINI_API_KEY)",
   );
 }
 
@@ -112,7 +114,9 @@ export async function summarizeTranscript(
     const raw =
       config.provider === "anthropic"
         ? await callAnthropic(transcript, config, fetchImpl, controller.signal)
-        : await callOpenAiCompatible(transcript, config, fetchImpl, controller.signal);
+        : config.provider === "gemini"
+          ? await callGemini(transcript, config, fetchImpl, controller.signal)
+          : await callOpenAiCompatible(transcript, config, fetchImpl, controller.signal);
     return parseModelOutput(raw);
   } catch (error) {
     if (error instanceof LlmError) throw error;
@@ -219,6 +223,52 @@ async function callOpenAiCompatible(
     throw new LlmError("bad_response", `${provider} response has no message content`);
   }
   return content;
+}
+
+async function callGemini(
+  transcript: string,
+  { model, apiKey }: ProviderConfig,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const response = await fetchImpl(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: "POST",
+      signal,
+      headers: {
+        "content-type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: `${SYSTEM_PROMPT}\n\n${JSON_MODE_INSTRUCTIONS}` }],
+        },
+        contents: [{ role: "user", parts: [{ text: buildUserMessage(transcript) }] }],
+        // JSON mode: the model returns a JSON string that parseModelOutput validates.
+        generationConfig: { responseMimeType: "application/json" },
+      }),
+    },
+  );
+
+  if (!response.ok) {
+    throw new LlmError(
+      "provider_error",
+      `gemini responded ${response.status}: ${(await response.text()).slice(0, 300)}`,
+    );
+  }
+
+  const data = (await response.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+  };
+  const text = data.candidates?.[0]?.content?.parts
+    ?.filter((part) => !part.thought && part.text)
+    .map((part) => part.text)
+    .join("");
+  if (!text) {
+    throw new LlmError("bad_response", "gemini response has no text");
+  }
+  return text;
 }
 
 /** Local UI development without an API key. Never used unless LLM_PROVIDER=mock. */
