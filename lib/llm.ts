@@ -95,11 +95,13 @@ interface SummarizeOptions {
   env?: Env;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** Base pause between Gemini retries; tests set it to 0. */
+  retryDelayMs?: number;
 }
 
 export async function summarizeTranscript(
   transcript: string,
-  { env = process.env, fetchImpl = fetch, timeoutMs = 45_000 }: SummarizeOptions = {},
+  { env = process.env, fetchImpl = fetch, timeoutMs = 50_000, retryDelayMs }: SummarizeOptions = {},
 ): Promise<MeetingSummary> {
   const config = resolveProvider(env);
 
@@ -115,7 +117,7 @@ export async function summarizeTranscript(
       config.provider === "anthropic"
         ? await callAnthropic(transcript, config, fetchImpl, controller.signal)
         : config.provider === "gemini"
-          ? await callGemini(transcript, config, fetchImpl, controller.signal)
+          ? await callGemini(transcript, config, fetchImpl, controller.signal, retryDelayMs)
           : await callOpenAiCompatible(transcript, config, fetchImpl, controller.signal);
     return parseModelOutput(raw);
   } catch (error) {
@@ -225,31 +227,49 @@ async function callOpenAiCompatible(
   return content;
 }
 
+const GEMINI_RETRY_STATUSES = new Set([429, 500, 503]);
+const GEMINI_MAX_ATTEMPTS = 3;
+
 async function callGemini(
   transcript: string,
   { model, apiKey }: ProviderConfig,
   fetchImpl: typeof fetch,
   signal: AbortSignal,
+  retryDelayMs = 1_500,
 ): Promise<unknown> {
-  const response = await fetchImpl(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-    {
-      method: "POST",
-      signal,
-      headers: {
-        "content-type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: `${SYSTEM_PROMPT}\n\n${JSON_MODE_INSTRUCTIONS}` }],
-        },
-        contents: [{ role: "user", parts: [{ text: buildUserMessage(transcript) }] }],
-        // JSON mode: the model returns a JSON string that parseModelOutput validates.
-        generationConfig: { responseMimeType: "application/json" },
-      }),
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const init: RequestInit = {
+    method: "POST",
+    signal,
+    headers: {
+      "content-type": "application/json",
+      "x-goog-api-key": apiKey,
     },
-  );
+    body: JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: `${SYSTEM_PROMPT}\n\n${JSON_MODE_INSTRUCTIONS}` }],
+      },
+      contents: [{ role: "user", parts: [{ text: buildUserMessage(transcript) }] }],
+      generationConfig: {
+        // JSON mode: the model returns a JSON string that parseModelOutput validates.
+        responseMimeType: "application/json",
+        // Gemini 4 thinks at HIGH by default (30+ s). Extracting tasks from a
+        // transcript does not need that, so keep the answer fast.
+        thinkingConfig: { thinkingLevel: "low" },
+      },
+    }),
+  };
+
+  // The Gemini API answers 503 "high demand" and 429 in bursts; a short retry usually clears it.
+  let response = await fetchImpl(url, init);
+  for (
+    let attempt = 1;
+    !response.ok && GEMINI_RETRY_STATUSES.has(response.status) && attempt < GEMINI_MAX_ATTEMPTS;
+    attempt++
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs * attempt));
+    response = await fetchImpl(url, init);
+  }
 
   if (!response.ok) {
     throw new LlmError(

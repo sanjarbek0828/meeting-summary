@@ -68,6 +68,40 @@ describe("summarizeTranscript", () => {
     expect(result.tasks[0].assignee).toBe("Борис");
   });
 
+  it("sends a low thinking level to Gemini", async () => {
+    let body: { generationConfig?: { thinkingConfig?: { thinkingLevel?: string } } } = {};
+    const fetchImpl = (async (_u: string, init: RequestInit) => {
+      body = JSON.parse(init.body as string);
+      return jsonResponse({ candidates: [{ content: { parts: [{ text: '{"summary":"Ок.","tasks":[]}' }] } }] });
+    }) as unknown as typeof fetch;
+    await summarizeTranscript("Текст", { env: { GEMINI_API_KEY: "g" }, fetchImpl });
+    expect(body.generationConfig?.thinkingConfig?.thinkingLevel).toBe("low");
+  });
+
+  it("retries Gemini 503 and then succeeds", async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      if (calls < 3) return jsonResponse({ error: { code: 503, status: "UNAVAILABLE" } }, 503);
+      return jsonResponse({ candidates: [{ content: { parts: [{ text: '{"summary":"Ок.","tasks":[]}' }] } }] });
+    }) as unknown as typeof fetch;
+    const result = await summarizeTranscript("Текст", { env: { GEMINI_API_KEY: "g" }, fetchImpl, retryDelayMs: 0 });
+    expect(calls).toBe(3);
+    expect(result.summary).toBe("Ок.");
+  });
+
+  it("gives up after three Gemini attempts", async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return jsonResponse({ error: { code: 503 } }, 503);
+    }) as unknown as typeof fetch;
+    await expect(
+      summarizeTranscript("Текст", { env: { GEMINI_API_KEY: "g" }, fetchImpl, retryDelayMs: 0 }),
+    ).rejects.toMatchObject({ code: "provider_error" });
+    expect(calls).toBe(3);
+  });
+
   it("reports provider HTTP errors", async () => {
     const fetchImpl = (async () => jsonResponse({ error: "bad key" }, 401)) as unknown as typeof fetch;
     await expect(
